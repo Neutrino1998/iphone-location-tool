@@ -11,9 +11,12 @@ fi
 "$PROJECT_DIR/.venv/bin/python" -c 'import pymobiledevice3'
 xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos14.0 \
     -module-cache-path "$PROJECT_DIR/.cache/swift" \
-    -framework SwiftUI -framework AppKit -framework CoreLocation \
-    Sources/LocationApp.swift -o "$APP_DIR/Contents/MacOS/LocationTool"
+    -framework SwiftUI -framework AppKit -framework CoreLocation -framework WebKit \
+    Sources/*.swift -o "$APP_DIR/Contents/MacOS/LocationTool"
 cp backend.py "$APP_DIR/Contents/Resources/backend.py"
+cp Assets/AppIcon.icns "$APP_DIR/Contents/Resources/AppIcon.icns"
+cp Assets/AppIcon.png "$APP_DIR/Contents/Resources/AppIcon.png"
+cp -R Resources/Map "$APP_DIR/Contents/Resources/"
 "$PROJECT_DIR/.venv/bin/python" - "$PROJECT_DIR" "$APP_DIR" <<'PY'
 import json, plistlib, sys
 from pathlib import Path
@@ -25,7 +28,8 @@ with (app/'Contents/Info.plist').open('wb') as f:
     plistlib.dump({
         'CFBundleExecutable': 'LocationTool', 'CFBundleIdentifier': 'local.neutrino.iphone-location',
         'CFBundleName': '定点', 'CFBundleDisplayName': '定点', 'CFBundlePackageType': 'APPL',
-        'CFBundleShortVersionString': '0.1.0', 'CFBundleVersion': '1',
+        'CFBundleShortVersionString': '0.2.0', 'CFBundleVersion': '2',
+        'CFBundleIconFile': 'AppIcon.icns',
         'LSMinimumSystemVersion': '14.0', 'NSHighResolutionCapable': True,
         'NSPrincipalClass': 'NSApplication',
     }, f)
