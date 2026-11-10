@@ -1,0 +1,13 @@
+.venv/
+.state/
+.cache/
+build/
+__pycache__/
+.DS_Store
+
+# Personal validation notes and local credentials
+*.local.md
+.env
+.env.*
+!.env.example
+*.py[cod]
