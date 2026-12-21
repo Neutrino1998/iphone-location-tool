@@ -9,6 +9,7 @@ private let mapLogger = Logger(subsystem: "local.neutrino.iphone-location", cate
 /// An independent target picker; this view has no access to the device worker.
 struct TargetMap: NSViewRepresentable {
     var coordinate: CLLocationCoordinate2D?
+    var radiusMeters: Double
     var focusID: UUID
     var onPick: (CLLocationCoordinate2D) -> Void
     var onFailure: (String?) -> Void
@@ -45,6 +46,7 @@ struct TargetMap: NSViewRepresentable {
         private var sentFocusID: UUID?
         private var sentLatitude: Double?
         private var sentLongitude: Double?
+        private var sentRadius = 0.0
         private var lastFailure: String?
 
         init(_ parent: TargetMap) { self.parent = parent }
@@ -53,15 +55,17 @@ struct TargetMap: NSViewRepresentable {
             guard ready, let webView else { return }
             let latitude = parent.coordinate?.latitude
             let longitude = parent.coordinate?.longitude
+            let radius = parent.radiusMeters
             let focus = sentFocusID != parent.focusID
-            guard focus || latitude != sentLatitude || longitude != sentLongitude else { return }
+            guard focus || latitude != sentLatitude || longitude != sentLongitude || radius != sentRadius else { return }
             let script: String
             if let latitude, let longitude {
-                script = "window.setTarget(\(latitude), \(longitude), \(focus));"
-            } else { script = "window.setTarget(null, null, false);" }
+                script = "window.setTarget(\(latitude), \(longitude), \(radius), \(focus));"
+            } else { script = "window.setTarget(null, null, 0, false);" }
             sentFocusID = parent.focusID
             sentLatitude = latitude
             sentLongitude = longitude
+            sentRadius = radius
             webView.evaluateJavaScript(script) { [weak self] _, error in
                 if let error {
                     mapLogger.error("Map target update failed: \(error.localizedDescription, privacy: .public)")

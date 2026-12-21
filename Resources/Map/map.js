@@ -1,4 +1,4 @@
-/* Native bridge carries only target coordinates and loading status, never device location. */
+/* The map previews the target and radius, never the device location. */
 'use strict';
 const send = (body) => window.webkit.messageHandlers.mapEvents.postMessage(body);
 const map = L.map('map', {
@@ -21,17 +21,28 @@ const icon = L.divIcon({
   html: '<svg viewBox="0 0 34 46" aria-hidden="true"><path d="M17 44C13 38 2 25 2 17a15 15 0 1 1 30 0c0 8-11 21-15 27Z" fill="#f78d27" stroke="white" stroke-width="2"/><circle cx="17" cy="17" r="5" fill="white"/></svg>'
 });
 let marker = null;
-window.setTarget = (latitude, longitude, focus) => {
+let circle = null;
+window.setTarget = (latitude, longitude, radius, focus) => {
+  if (circle) circle.remove();
+  circle = null;
   if (latitude === null || longitude === null) {
     if (marker) map.removeLayer(marker);
     marker = null;
     return;
   }
   const position = L.latLng(latitude, longitude);
+  if (focus) {
+    if (radius > 0) map.fitBounds(position.toBounds(2 * radius), { padding: [48, 48], animate: false });
+    else map.setView(position, 14, { animate: false });
+  }
+  if (radius > 0) {
+    circle = L.circle(position, {
+      radius, interactive: false, color: '#df770e', weight: 2, fillColor: '#f78d27', fillOpacity: 0.16
+    }).addTo(map);
+  }
   if (marker) marker.setLatLng(position);
   else marker = L.marker(position, { icon, keyboard: false }).addTo(map)
     .bindTooltip('目标点', { permanent: true, direction: 'top', className: 'target-label' });
-  if (focus) map.setView(position, 14, { animate: false });
 };
 map.on('click', (event) => {
   const position = event.latlng.wrap();

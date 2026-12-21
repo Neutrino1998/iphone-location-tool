@@ -22,6 +22,8 @@ final class LocationModel: ObservableObject {
     @Published var selectedID = ""
     @Published var latitude = "40.690008"
     @Published var longitude = "-74.045843"
+    @Published var randomizeLocation = false
+    @Published var radiusText = "20"
     @Published private(set) var favorites: [FavoriteCoordinate] = []
     @Published var favoritesError: String?
     @Published var mapFocusID = UUID()
@@ -43,6 +45,11 @@ final class LocationModel: ObservableObject {
 
     var phone: Phone? { phones.first { $0.id == selectedID } }
     var canOperate: Bool { workerReady && !busy && phone?.ready == true }
+    var radiusMeters: Double? {
+        guard randomizeLocation else { return 0 }
+        guard let radius = Double(radiusText), radius > 0, radius <= 10_000 else { return nil }
+        return radius
+    }
     var coordinate: CLLocationCoordinate2D? {
         guard let lat = Double(latitude), let lon = Double(longitude),
               lat.isFinite, lon.isFinite, (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
@@ -148,7 +155,13 @@ final class LocationModel: ObservableObject {
                 if selectedID.isEmpty { selectedID = phones.first?.id ?? "" }
             case "active":
                 active = true; uncertain = false; error = nil
-                notice = "模拟位置已应用。持续时间由你决定，随时可以手动恢复。"
+                notice = "模拟位置已应用。"
+                if let lat = message["latitude"] as? Double, let lon = message["longitude"] as? Double {
+                    notice = String(format: "已发送坐标  %.7f, %.7f", lat, lon)
+                    if let offset = message["offset_m"] as? Double, offset > 0 {
+                        notice += String(format: "\n本次随机偏移 %.2f 米", offset)
+                    }
+                }
             case "cleared":
                 active = false; uncertain = false; error = nil
                 notice = message["message"] as? String ?? "已发送恢复指令，请在手机上确认。"
@@ -175,8 +188,10 @@ final class LocationModel: ObservableObject {
         var command: [String: Any] = ["action": action, "device_id": selectedID]
         if action == "set" {
             guard let point = coordinate else { error = "请输入有效的经纬度。"; return }
+            guard let radiusMeters else { error = "请输入有效的随机偏移半径。"; return }
             command["latitude"] = point.latitude
             command["longitude"] = point.longitude
+            command["radius_m"] = radiusMeters
         }
         do {
             var data = try JSONSerialization.data(withJSONObject: command)
@@ -281,7 +296,7 @@ struct ContentView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("选点地图").font(.headline)
-                        Text("点击地图选择目标，应用后才会修改手机定位。")
+                        Text(model.randomizeLocation ? "标记是圆心，每次应用时在圆内随机选一个点。" : "点击地图选择目标，应用后才会修改手机定位。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -290,7 +305,7 @@ struct ContentView: View {
                     }.disabled(model.coordinate == nil)
                 }.padding(18)
                 Divider()
-                TargetMap(coordinate: model.coordinate, focusID: model.mapFocusID,
+                TargetMap(coordinate: model.coordinate, radiusMeters: model.radiusMeters ?? 0, focusID: model.mapFocusID,
                           onPick: { model.choose($0, focus: false) },
                           onFailure: { if mapError != $0 { mapError = $0 } })
                     .allowsHitTesting(!model.busy)
@@ -387,6 +402,24 @@ struct ContentView: View {
                 Text("纬度应在 -90 至 90，经度应在 -180 至 180。")
                     .font(.caption).foregroundStyle(.orange)
             }
+            HStack {
+                Toggle("随机偏移", isOn: $model.randomizeLocation)
+                    .onChange(of: model.randomizeLocation) {
+                        if model.randomizeLocation { model.mapFocusID = UUID() }
+                    }
+                Spacer()
+                HStack(spacing: 6) {
+                    Text("半径")
+                    TextField("20", text: $model.radiusText)
+                        .frame(width: 74).multilineTextAlignment(.trailing)
+                        .accessibilityLabel("随机偏移半径（米）")
+                    Text("米")
+                }.disabled(!model.randomizeLocation)
+            }.disabled(model.busy)
+            if model.radiusMeters == nil {
+                Text("半径需大于 0 米且不超过 10000 米。")
+                    .font(.caption).foregroundStyle(.orange)
+            }
         }
     }
 
@@ -436,7 +469,7 @@ struct ContentView: View {
             Button { model.send("set") } label: {
                 Label(model.active ? "更新模拟位置" : "应用模拟位置", systemImage: "location.fill")
                     .frame(maxWidth: .infinity).padding(.vertical, 5)
-            }.buttonStyle(.borderedProminent).disabled(!model.canOperate || model.coordinate == nil)
+            }.buttonStyle(.borderedProminent).disabled(!model.canOperate || model.coordinate == nil || model.radiusMeters == nil)
             Button { model.send("clear") } label: {
                 Label("恢复真实定位", systemImage: "arrow.uturn.backward")
                     .frame(maxWidth: .infinity).padding(.vertical, 5)

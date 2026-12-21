@@ -2,7 +2,9 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from backend import Controller, UserError, Worker, coordinates
+from geographiclib.geodesic import Geodesic
+
+from backend import Controller, UserError, Worker, coordinates, location_for_set
 
 
 class FakeSession:
@@ -38,6 +40,22 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
             return session
 
         self.controller = Controller(factory)
+
+    async def test_each_set_samples_once_from_same_center_and_reports_the_sent_point(self):
+        worker = Worker()
+        worker.controller = self.controller
+        phone = SimpleNamespace(serial="phone-a", is_usb=True)
+        command = {"action": "set", "device_id": phone.serial, "latitude": 0, "longitude": 0, "radius_m": 20}
+        with patch("backend.list_devices", AsyncMock(return_value=[phone])), patch("backend.emit") as output, \
+                patch("backend.random", side_effect=[0.25, 0.25, 0.81, 0.75]):
+            for distance, bearing in [(10, 90), (18, -90)]:
+                await worker.command(command)
+                _, lat, lon = self.sessions[0].calls[-1]
+                offset = Geodesic.WGS84.Inverse(0, 0, lat, lon)
+                self.assertAlmostEqual(offset["s12"], distance)
+                self.assertAlmostEqual(offset["azi1"], bearing)
+                output.assert_any_call("active", device_id=phone.serial, latitude=lat, longitude=lon, offset_m=distance)
+        self.assertEqual(len(self.sessions[0].calls), 3)  # open, set, set
 
     async def test_restore_without_any_prior_set_opens_a_new_connection(self):
         await self.controller.clear("phone-a")
@@ -82,6 +100,27 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
 
 
 class CoordinateTests(unittest.TestCase):
+    def test_missing_or_zero_radius_preserves_exact_coordinates(self):
+        command = {"latitude": -42.123456789, "longitude": 180}
+        with patch("backend.random") as sample:
+            for request in (command, dict(command, radius_m=0)):
+                self.assertEqual(location_for_set(request), (-42.123456789, 180, 0))
+            sample.assert_not_called()
+
+    def test_invalid_radii_are_rejected(self):
+        for radius in [-1, 10_001, float("inf"), float("nan"), True, None, "20"]:
+            with self.subTest(radius=radius), self.assertRaises(UserError):
+                location_for_set({"latitude": 0, "longitude": 0, "radius_m": radius})
+
+    def test_offsets_stay_in_range_at_poles_and_across_date_line(self):
+        for lat, lon in [(90, 0), (-90, 180), (89.99999, -179.99999), (0, 179.99999)]:
+            with self.subTest(lat=lat, lon=lon), patch("backend.random", side_effect=[0.999999, 0.25]):
+                new_lat, new_lon, distance = location_for_set({"latitude": lat, "longitude": lon, "radius_m": 20})
+                self.assertTrue(-90 <= new_lat <= 90 and -180 <= new_lon <= 180)
+                actual = Geodesic.WGS84.Inverse(lat, lon, new_lat, new_lon)["s12"]
+                self.assertAlmostEqual(actual, distance)
+                self.assertLessEqual(actual, 20)
+
     def test_invalid_values_are_rejected_before_device_access(self):
         for lat, lon in [("nan", 0), (0, "inf"), (91, 0), (0, -181), ("", 0)]:
             with self.subTest(latitude=lat, longitude=lon), self.assertRaises(UserError):

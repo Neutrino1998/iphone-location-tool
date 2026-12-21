@@ -11,8 +11,10 @@ import os
 import sys
 from contextlib import AsyncExitStack
 from pathlib import Path
+from random import random
 
 import pymobiledevice3.common as pmd_common
+from geographiclib.geodesic import Geodesic
 
 STATE = Path(os.environ.get("IPHONE_LOCATION_STATE_DIR", Path(__file__).parent / ".state"))
 STATE.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -45,6 +47,21 @@ def coordinates(command):
     if not math.isfinite(lat) or not math.isfinite(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
         raise UserError("纬度范围是 -90 至 90，经度范围是 -180 至 180。")
     return lat, lon
+
+
+def location_for_set(command):
+    lat, lon = coordinates(command)
+    radius = command.get("radius_m", 0)
+    if type(radius) not in (int, float) or not 0 <= radius <= 10_000:
+        raise UserError("随机偏移半径应在 0 至 10000 米之间。")
+    if radius == 0:
+        return lat, lon, 0
+
+    # Area grows with distance squared. A uniform distance would favor the center.
+    distance = radius * math.sqrt(random())
+    bearing = 360 * random()
+    point = Geodesic.WGS84.Direct(lat, lon, bearing, distance)
+    return point["lat2"], point["lon2"], distance
 
 
 async def phone_info(serial):
@@ -207,10 +224,10 @@ class Worker:
                 if serial not in available:
                     raise UserError("这台 iPhone 尚未连接，请重新插线并解锁。")
                 if action == "set":
-                    lat, lon = coordinates(command)
+                    lat, lon, offset = location_for_set(command)
                     await self.controller.set(serial, lat, lon)
                     log.info("Device accepted the requested coordinates.")
-                    emit("active", device_id=serial, latitude=lat, longitude=lon)
+                    emit("active", device_id=serial, latitude=lat, longitude=lon, offset_m=offset)
                 else:
                     await self.controller.clear(serial)
                     log.info("Stop-location command sent and transport checked.")

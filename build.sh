@@ -8,7 +8,10 @@ if [[ ! -x "$PROJECT_DIR/.venv/bin/python" ]]; then
     print -u2 '请先运行：uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -r requirements.txt'
     exit 1
 fi
-"$PROJECT_DIR/.venv/bin/python" -c 'import pymobiledevice3'
+if ! "$PROJECT_DIR/.venv/bin/python" -c 'import geographiclib.geodesic, pymobiledevice3'; then
+    print -u2 '请先运行：uv pip install --python .venv/bin/python -r requirements.txt'
+    exit 1
+fi
 xcrun swiftc -swift-version 5 -parse-as-library -O -target arm64-apple-macos14.0 \
     -module-cache-path "$PROJECT_DIR/.cache/swift" \
     -framework SwiftUI -framework AppKit -framework CoreLocation -framework WebKit \
