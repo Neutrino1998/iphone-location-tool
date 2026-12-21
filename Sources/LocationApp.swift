@@ -19,6 +19,7 @@ struct Phone: Identifiable {
 @MainActor
 final class LocationModel: ObservableObject {
     @Published var phones: [Phone] = []
+    @Published private(set) var discoveryError: String?
     @Published var selectedID = ""
     @Published var latitude = "40.690008"
     @Published var longitude = "-74.045843"
@@ -116,6 +117,7 @@ final class LocationModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard let self else { return }
                     self.workerReady = false
+                    self.discoveryError = nil
                     self.busy = false
                     self.process = nil
                     self.outputPipe?.fileHandleForReading.readabilityHandler = nil
@@ -145,6 +147,7 @@ final class LocationModel: ObservableObject {
             switch event {
             case "ready": workerReady = true
             case "devices":
+                discoveryError = nil
                 phones = (message["devices"] as? [[String: Any]] ?? []).compactMap { item in
                     guard let id = item["id"] as? String else { return nil }
                     return Phone(id: id, name: item["name"] as? String ?? "iPhone",
@@ -170,8 +173,11 @@ final class LocationModel: ObservableObject {
                 notice = message["message"] as? String ?? "连接已断开，重新连接后可手动恢复。"
             case "connection_error":
                 phones = []
-                if active { active = false; uncertain = true }
-                error = message["message"] as? String
+                if active {
+                    active = false; uncertain = true
+                    notice = "连接曾中断，请在手机上确认定位，必要时手动恢复。"
+                }
+                discoveryError = message["message"] as? String
             case "error":
                 error = message["message"] as? String ?? "操作失败，请重试。"
                 if message["action"] as? String == "set" || message["action"] as? String == "clear" {
@@ -367,8 +373,12 @@ struct ContentView: View {
                 }.labelsHidden().disabled(model.busy || model.active)
             }
             Text(model.phone?.name ?? "尚未连接").font(.headline)
-            Text(model.phone.map { "iOS \($0.version) · \($0.detail)" } ?? "用数据线连接手机，并保持解锁。")
-                .font(.caption).foregroundStyle(.secondary)
+            if let error = model.discoveryError {
+                Text(error).font(.caption).foregroundStyle(.orange)
+            } else {
+                Text(model.phone.map { "iOS \($0.version) · \($0.detail)" } ?? "用数据线连接手机，并保持解锁。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }.padding(14).frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 12))
     }

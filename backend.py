@@ -165,10 +165,26 @@ class Worker:
     def __init__(self):
         self.controller = Controller()
         self.lock = asyncio.Lock()
-        self.known_ids = None
+        self.device_cache = None
         self.scan_error = None
 
     async def scan(self, force=False):
+        try:
+            async with asyncio.timeout(30):
+                # A connection_error clears the UI, even when the same IDs return.
+                await self._scan(force or self.scan_error is not None)
+            self.scan_error = None
+        except (OSError, PyMobileDevice3Exception, TimeoutError) as error:
+            if self.scan_error != type(error).__name__:
+                self.scan_error = type(error).__name__
+                log.warning("USB discovery unavailable: %s", error)
+                emit("connection_error", message="暂时无法访问 USB 服务，正在自动重试。")
+        except Exception as error:
+            self.scan_error = type(error).__name__
+            log.exception("Device discovery failed unexpectedly.")
+            emit("connection_error", message="读取设备状态失败，正在自动重试。详情请查看日志。")
+
+    async def _scan(self, force):
         devices = [d for d in await list_devices() if d.is_usb]
         ids = sorted(d.serial for d in devices)
         session = self.controller.session
@@ -178,33 +194,31 @@ class Worker:
             log.warning("USB location session disconnected; phone location is unverified.")
             emit("disconnected", device_id=serial,
                  message="连接已断开，手机定位状态未知。重新连接后可手动恢复。")
-        if ids != self.known_ids or force:
-            result = []
-            for serial in ids:
+        # A phone can reappear on USB before it can answer. Retry only failed reads.
+        previous = self.device_cache
+        unchanged = not force and previous is not None and list(previous) == ids
+        cache = {}
+        for serial in ids:
+            info = previous[serial] if unchanged else None
+            if info is None or info.get("retry"):
                 try:
                     async with asyncio.timeout(8):
-                        result.append(await phone_info(serial))
+                        info = await phone_info(serial)
                 except (UserError, PyMobileDevice3Exception, OSError, TimeoutError) as error:
-                    log.warning("Cannot read attached phone details: %s", type(error).__name__)
-                    result.append({"id": serial, "name": "iPhone", "version": "", "ready": False,
-                                   "detail": str(error) if isinstance(error, UserError) else "请解锁手机，再点刷新连接"})
-            self.known_ids = ids
-            emit("devices", devices=result)
+                    detail = str(error) if isinstance(error, UserError) else "请解锁手机，正在自动重试"
+                    if info is None or info["detail"] != detail:
+                        log.warning("Cannot read attached phone details: %s", type(error).__name__)
+                    info = {"id": serial, "name": "iPhone", "version": "", "ready": False,
+                            "detail": detail, "retry": True}
+            cache[serial] = info
+        if not unchanged or cache != previous:
+            emit("devices", devices=list(cache.values()))
+        self.device_cache = cache
 
     async def monitor(self):
         while True:
-            try:
-                async with self.lock, asyncio.timeout(30):
-                    await self.scan()
-                self.scan_error = None
-            except (OSError, PyMobileDevice3Exception, TimeoutError) as error:
-                if self.scan_error != type(error).__name__:
-                    self.scan_error = type(error).__name__
-                    log.warning("USB discovery unavailable: %s", error)
-                    emit("connection_error", message="无法访问 USB 服务，请检查连接后刷新。")
-            except Exception:
-                log.exception("Device discovery failed unexpectedly.")
-                emit("connection_error", message="读取设备状态失败，请查看日志。")
+            async with self.lock:
+                await self.scan()
             await asyncio.sleep(3)
 
     async def command(self, command):

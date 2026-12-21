@@ -98,6 +98,57 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.sessions), 1)
         self.assertIsNone(self.controller.session)
 
+    async def test_usb_scan_recovery_republishes_same_phone_without_replaying_location(self):
+        worker = Worker()
+        worker.controller = self.controller
+        phone = SimpleNamespace(serial="phone-a", is_usb=True)
+        await self.controller.set(phone.serial, 40.69, -74.04)
+        scans = [[phone], OSError("USB unavailable"), OSError("USB unavailable"), [phone], [phone]]
+        with (
+            patch("backend.list_devices", AsyncMock(side_effect=scans)),
+            patch("backend.phone_info", AsyncMock(return_value={"id": phone.serial, "ready": True})),
+            patch("backend.emit") as output,
+            self.assertLogs("location-tool", level="WARNING") as logs,
+        ):
+            for _ in scans:
+                await worker.scan()
+        self.assertEqual([call.args[0] for call in output.call_args_list], ["devices", "connection_error", "devices"])
+        output.assert_called_with("devices", devices=[{"id": phone.serial, "ready": True}])
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(self.sessions[0].calls, ["open", ("set", 40.69, -74.04)])
+
+    async def test_retry_only_unresponsive_phone_after_reconnect(self):
+        worker = Worker()
+        phones = [SimpleNamespace(serial=name, is_usb=True) for name in ("a", "b")]
+        a, b = ({"id": phone.serial, "ready": True} for phone in phones)
+        with (
+            patch("backend.list_devices", AsyncMock(return_value=phones)),
+            patch("backend.phone_info", AsyncMock(side_effect=[a, TimeoutError(), TimeoutError(), b])) as info,
+            patch("backend.emit") as output,
+            self.assertLogs("location-tool", level="WARNING") as logs,
+        ):
+            for _ in range(4):
+                await worker.scan()
+        self.assertEqual([call.args[0] for call in info.await_args_list], ["a", "b", "b", "b"])
+        self.assertEqual(len(logs.records), 1)
+        self.assertEqual(output.call_count, 2)
+        self.assertFalse(output.call_args_list[0].kwargs["devices"][1]["ready"])
+        output.assert_called_with("devices", devices=[a, b])
+
+    async def test_failed_manual_refresh_recovers_on_next_background_scan(self):
+        worker = Worker()
+        with (
+            patch("backend.list_devices", AsyncMock(side_effect=[[], OSError("USB unavailable"), []])),
+            patch("backend.emit") as output,
+            self.assertLogs("location-tool", level="WARNING"),
+        ):
+            await worker.scan()
+            await worker.command({"action": "refresh"})
+            await worker.scan()
+        self.assertEqual([call.args[0] for call in output.call_args_list],
+                         ["devices", "connection_error", "done", "devices"])
+        output.assert_called_with("devices", devices=[])
+
 
 class CoordinateTests(unittest.TestCase):
     def test_missing_or_zero_radius_preserves_exact_coordinates(self):
