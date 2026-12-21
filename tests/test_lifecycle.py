@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -148,6 +149,38 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in output.call_args_list],
                          ["devices", "connection_error", "done", "devices"])
         output.assert_called_with("devices", devices=[])
+
+    async def test_reconnected_phone_becomes_ready_without_another_id_change(self):
+        worker = Worker()
+        phone = SimpleNamespace(serial="a", is_usb=True)
+        ready = {"id": "a", "ready": True}
+        waiting = {"id": "a", "ready": False, "detail": "请先开启开发者模式"}
+        with (
+            patch("backend.list_devices", AsyncMock(side_effect=[[phone], [], [phone], [phone], [phone]])),
+            patch("backend.phone_info", AsyncMock(side_effect=[ready, waiting, ready])),
+            patch("backend.emit") as output,
+        ):
+            for _ in range(5):
+                await worker.scan()
+        self.assertEqual([call.kwargs["devices"] for call in output.call_args_list],
+                         [[ready], [], [waiting], [ready]])
+
+    async def test_hung_usb_lookup_releases_command_lock_without_sending_location(self):
+        worker = Worker()
+        worker.controller = self.controller
+        for action in ("set", "clear"):
+            with (
+                self.subTest(action=action),
+                patch("backend.USB_LOOKUP_TIMEOUT", 0.01),
+                patch("backend.list_devices", asyncio.Event().wait),
+                patch("backend.emit") as output,
+                self.assertLogs("location-tool", level="WARNING"),
+            ):
+                async with asyncio.timeout(1):
+                    await worker.command({"action": action, "device_id": "a", "latitude": 1, "longitude": 2})
+                self.assertEqual([call.args[0] for call in output.call_args_list], ["error", "done"])
+                self.assertFalse(worker.lock.locked())
+                self.assertEqual(self.sessions, [])
 
 
 class CoordinateTests(unittest.TestCase):

@@ -16,19 +16,19 @@ struct Phone: Identifiable {
     let detail: String
 }
 
-// Only the editable target is restored. Sent coordinates and USB state stay in memory.
+// Restore the editable target and device choice, never a sent point or a live session.
 struct TargetSettings: Codable {
     var latitude = "40.690008"
     var longitude = "-74.045843"
     var randomizeLocation = true
     var radiusText = "20"
+    var selectedID: String?
 }
 
 @MainActor
 final class LocationModel: ObservableObject {
     @Published var phones: [Phone] = []
     @Published private(set) var discoveryError: String?
-    @Published var selectedID = ""
     @Published var target = TargetSettings() {
         didSet {
             guard let targetFile else { return }
@@ -62,6 +62,10 @@ final class LocationModel: ObservableObject {
 
     var canSaveFavorite: Bool { favoritesFile != nil && coordinate != nil && !busy }
 
+    var selectedID: String {
+        get { target.selectedID ?? "" }
+        set { target.selectedID = newValue }
+    }
     var phone: Phone? { phones.first { $0.id == selectedID } }
     var canOperate: Bool { workerReady && !busy && phone?.ready == true }
     var radiusMeters: Double? {
@@ -79,6 +83,7 @@ final class LocationModel: ObservableObject {
         if uncertain { return "定位状态待确认" }
         if active { return "正在模拟位置" }
         if phone != nil { return "iPhone 已连接" }
+        if !phones.isEmpty { return "请选择 iPhone" }
         return "等待连接 iPhone"
     }
     var stateColor: Color { uncertain ? .orange : active ? .green : .secondary }
@@ -185,7 +190,7 @@ final class LocationModel: ObservableObject {
                                  ready: item["ready"] as? Bool ?? false,
                                  detail: item["detail"] as? String ?? "")
                 }
-                if selectedID.isEmpty { selectedID = phones.first?.id ?? "" }
+                if selectedID.isEmpty, phones.count == 1 { selectedID = phones[0].id }
             case "active":
                 active = true; uncertain = false; error = nil
                 notice = "模拟位置已应用。"
@@ -398,9 +403,11 @@ struct ContentView: View {
                     .buttonStyle(.borderless).help("刷新连接").accessibilityLabel("刷新连接")
                     .disabled(model.busy)
             }
-            if model.phones.count > 1 || (!model.selectedID.isEmpty && model.phone == nil && !model.phones.isEmpty) {
+            if !model.phones.isEmpty && (model.phones.count > 1 || model.phone == nil) {
                 Picker("设备", selection: $model.selectedID) {
-                    if !model.selectedID.isEmpty && model.phone == nil { Text("原设备已断开").tag(model.selectedID) }
+                    if model.phone == nil {
+                        Text(model.selectedID.isEmpty ? "请选择设备" : "原设备已断开").tag(model.selectedID)
+                    }
                     ForEach(model.phones) { Text($0.name).tag($0.id) }
                 }.labelsHidden().disabled(model.busy || model.active)
             }

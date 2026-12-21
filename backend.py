@@ -29,6 +29,7 @@ from pymobiledevice3.services.dvt.instruments.location_simulation import Locatio
 from pymobiledevice3.usbmux import list_devices
 
 log = logging.getLogger("location-tool")
+USB_LOOKUP_TIMEOUT = 8
 
 
 class UserError(Exception):
@@ -62,6 +63,11 @@ def location_for_set(command):
     bearing = 360 * random()
     point = Geodesic.WGS84.Direct(lat, lon, bearing, distance)
     return point["lat2"], point["lon2"], distance
+
+
+async def usb_ids():
+    async with asyncio.timeout(USB_LOOKUP_TIMEOUT):
+        return sorted(device.serial for device in await list_devices() if device.is_usb)
 
 
 async def phone_info(serial):
@@ -185,8 +191,7 @@ class Worker:
             emit("connection_error", message="读取设备状态失败，正在自动重试。详情请查看日志。")
 
     async def _scan(self, force):
-        devices = [d for d in await list_devices() if d.is_usb]
-        ids = sorted(d.serial for d in devices)
+        ids = await usb_ids()
         session = self.controller.session
         if session and (session.serial not in ids or not session.connected):
             serial = session.serial
@@ -194,22 +199,22 @@ class Worker:
             log.warning("USB location session disconnected; phone location is unverified.")
             emit("disconnected", device_id=serial,
                  message="连接已断开，手机定位状态未知。重新连接后可手动恢复。")
-        # A phone can reappear on USB before it can answer. Retry only failed reads.
+        # A phone can reappear on USB before it is ready. Reuse only ready devices.
         previous = self.device_cache
         unchanged = not force and previous is not None and list(previous) == ids
         cache = {}
         for serial in ids:
             info = previous[serial] if unchanged else None
-            if info is None or info.get("retry"):
+            if info is None or not info["ready"]:
                 try:
                     async with asyncio.timeout(8):
                         info = await phone_info(serial)
                 except (UserError, PyMobileDevice3Exception, OSError, TimeoutError) as error:
                     detail = str(error) if isinstance(error, UserError) else "请解锁手机，正在自动重试"
-                    if info is None or info["detail"] != detail:
+                    if info is None or info.get("detail") != detail:
                         log.warning("Cannot read attached phone details: %s", type(error).__name__)
                     info = {"id": serial, "name": "iPhone", "version": "", "ready": False,
-                            "detail": detail, "retry": True}
+                            "detail": detail}
             cache[serial] = info
         if not unchanged or cache != previous:
             emit("devices", devices=list(cache.values()))
@@ -234,8 +239,7 @@ class Worker:
                 serial = command.get("device_id")
                 if not isinstance(serial, str) or not serial:
                     raise UserError("请先选择一台通过 USB 连接的 iPhone。")
-                available = [d.serial for d in await list_devices() if d.is_usb]
-                if serial not in available:
+                if serial not in await usb_ids():
                     raise UserError("这台 iPhone 尚未连接，请重新插线并解锁。")
                 if action == "set":
                     lat, lon, offset = location_for_set(command)
