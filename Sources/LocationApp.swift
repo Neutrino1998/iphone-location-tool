@@ -16,15 +16,32 @@ struct Phone: Identifiable {
     let detail: String
 }
 
+// Only the editable target is restored. Sent coordinates and USB state stay in memory.
+struct TargetSettings: Codable {
+    var latitude = "40.690008"
+    var longitude = "-74.045843"
+    var randomizeLocation = true
+    var radiusText = "20"
+}
+
 @MainActor
 final class LocationModel: ObservableObject {
     @Published var phones: [Phone] = []
     @Published private(set) var discoveryError: String?
     @Published var selectedID = ""
-    @Published var latitude = "40.690008"
-    @Published var longitude = "-74.045843"
-    @Published var randomizeLocation = false
-    @Published var radiusText = "20"
+    @Published var target = TargetSettings() {
+        didSet {
+            guard let targetFile else { return }
+            do {
+                try targetFile.save(target)
+                targetError = nil
+            } catch {
+                logger.error("Target saving failed: \(error.localizedDescription, privacy: .public)")
+                targetError = "未能保存定位设置，请检查磁盘空间和目录权限。"
+            }
+        }
+    }
+    @Published private(set) var targetError: String?
     @Published private(set) var favorites: [FavoriteCoordinate] = []
     @Published var favoritesError: String?
     @Published var mapFocusID = UUID()
@@ -40,19 +57,20 @@ final class LocationModel: ObservableObject {
     private var logHandle: FileHandle?
     private var buffer = Data()
     private var logURL: URL?
-    private var favoritesFile: FavoritesFile?
+    private var favoritesFile: LocalFile<[FavoriteCoordinate]>?
+    private var targetFile: LocalFile<TargetSettings>?
 
     var canSaveFavorite: Bool { favoritesFile != nil && coordinate != nil && !busy }
 
     var phone: Phone? { phones.first { $0.id == selectedID } }
     var canOperate: Bool { workerReady && !busy && phone?.ready == true }
     var radiusMeters: Double? {
-        guard randomizeLocation else { return 0 }
-        guard let radius = Double(radiusText), radius > 0, radius <= 10_000 else { return nil }
+        guard target.randomizeLocation else { return 0 }
+        guard let radius = Double(target.radiusText), radius > 0, radius <= 10_000 else { return nil }
         return radius
     }
     var coordinate: CLLocationCoordinate2D? {
-        guard let lat = Double(latitude), let lon = Double(longitude),
+        guard let lat = Double(target.latitude), let lon = Double(target.longitude),
               lat.isFinite, lon.isFinite, (-90...90).contains(lat), (-180...180).contains(lon) else { return nil }
         return CLLocationCoordinate2D(latitude: lat, longitude: lon)
     }
@@ -77,10 +95,22 @@ final class LocationModel: ObservableObject {
             let state = URL(fileURLWithPath: root).appendingPathComponent(".state")
             try FileManager.default.createDirectory(at: state, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
+            if targetFile == nil {
+                do {
+                    let file = LocalFile<TargetSettings>(url: state.appendingPathComponent("target.json"))
+                    target = try file.load(or: target)
+                    targetFile = file
+                    targetError = nil
+                    mapFocusID = UUID()
+                } catch {
+                    logger.error("Target loading failed: \(error.localizedDescription, privacy: .public)")
+                    targetError = "无法读取定位设置，本次更改不会保存。请检查本地 target.json。"
+                }
+            }
             if favoritesFile == nil {
                 do {
-                    let file = FavoritesFile(url: state.appendingPathComponent("favorites.json"))
-                    favorites = try file.load()
+                    let file = LocalFile<[FavoriteCoordinate]>(url: state.appendingPathComponent("favorites.json"))
+                    favorites = try file.load(or: [])
                     favoritesFile = file
                     favoritesError = nil
                 } catch {
@@ -220,8 +250,10 @@ final class LocationModel: ObservableObject {
     }
 
     func choose(_ point: CLLocationCoordinate2D, focus: Bool) {
-        latitude = String(format: "%.6f", point.latitude)
-        longitude = String(format: "%.6f", point.longitude)
+        var updated = target
+        updated.latitude = String(format: "%.6f", point.latitude)
+        updated.longitude = String(format: "%.6f", point.longitude)
+        target = updated
         if focus { mapFocusID = UUID() }
     }
 
@@ -302,7 +334,7 @@ struct ContentView: View {
                 HStack {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("选点地图").font(.headline)
-                        Text(model.randomizeLocation ? "标记是圆心，每次应用时在圆内随机选一个点。" : "点击地图选择目标，应用后才会修改手机定位。")
+                        Text(model.target.randomizeLocation ? "标记是圆心，每次应用时在圆内随机选一个点。" : "点击地图选择目标，应用后才会修改手机定位。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
@@ -393,9 +425,9 @@ struct ContentView: View {
             }
             VStack(alignment: .leading, spacing: 6) {
                 Text("纬度").font(.caption).foregroundStyle(.secondary)
-                TextField("-90 … 90", text: $model.latitude).accessibilityLabel("纬度")
+                TextField("-90 … 90", text: $model.target.latitude).accessibilityLabel("纬度")
                 Text("经度").font(.caption).foregroundStyle(.secondary).padding(.top, 3)
-                TextField("-180 … 180", text: $model.longitude).accessibilityLabel("经度")
+                TextField("-180 … 180", text: $model.target.longitude).accessibilityLabel("经度")
             }.font(.system(.body, design: .monospaced)).disabled(model.busy)
             HStack {
                 Text("WGS 84 经纬度").font(.caption2).foregroundStyle(.secondary)
@@ -413,22 +445,25 @@ struct ContentView: View {
                     .font(.caption).foregroundStyle(.orange)
             }
             HStack {
-                Toggle("随机偏移", isOn: $model.randomizeLocation)
-                    .onChange(of: model.randomizeLocation) {
-                        if model.randomizeLocation { model.mapFocusID = UUID() }
+                Toggle("随机偏移", isOn: $model.target.randomizeLocation)
+                    .onChange(of: model.target.randomizeLocation) {
+                        if model.target.randomizeLocation { model.mapFocusID = UUID() }
                     }
                 Spacer()
                 HStack(spacing: 6) {
                     Text("半径")
-                    TextField("20", text: $model.radiusText)
+                    TextField("20", text: $model.target.radiusText)
                         .frame(width: 74).multilineTextAlignment(.trailing)
                         .accessibilityLabel("随机偏移半径（米）")
                     Text("米")
-                }.disabled(!model.randomizeLocation)
+                }.disabled(!model.target.randomizeLocation)
             }.disabled(model.busy)
             if model.radiusMeters == nil {
                 Text("半径需大于 0 米且不超过 10000 米。")
                     .font(.caption).foregroundStyle(.orange)
+            }
+            if let error = model.targetError {
+                Text(error).font(.caption).foregroundStyle(.red)
             }
         }
     }

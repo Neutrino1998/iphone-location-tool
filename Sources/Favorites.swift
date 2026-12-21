@@ -7,18 +7,18 @@ struct FavoriteCoordinate: Codable, Identifiable {
     let longitude: Double
 }
 
-struct FavoritesFile {
+struct LocalFile<Value: Codable> {
     let url: URL
 
-    func load() throws -> [FavoriteCoordinate] {
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        return try JSONDecoder().decode([FavoriteCoordinate].self, from: Data(contentsOf: url))
+    func load(or fallback: Value) throws -> Value {
+        guard FileManager.default.fileExists(atPath: url.path) else { return fallback }
+        return try JSONDecoder().decode(Value.self, from: Data(contentsOf: url))
     }
 
-    func save(_ favorites: [FavoriteCoordinate]) throws {
+    func save(_ value: Value) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(favorites).write(to: url, options: .atomic)
+        try encoder.encode(value).write(to: url, options: .atomic)
     }
 }
 

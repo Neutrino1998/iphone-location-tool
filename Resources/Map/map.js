@@ -26,6 +26,8 @@ window.setTarget = (latitude, longitude, radius, focus) => {
   if (circle) circle.remove();
   circle = null;
   if (latitude === null || longitude === null) {
+    // A restored draft can be incomplete. Keep the map usable for picking a new point.
+    if (map.getZoom() === undefined) map.fitWorld({ animate: false });
     if (marker) map.removeLayer(marker);
     marker = null;
     return;
